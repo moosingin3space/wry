@@ -8,6 +8,7 @@ mod drag_drop;
 mod navigation;
 #[cfg(feature = "mac-proxy")]
 mod proxy;
+mod streaming;
 #[cfg(target_os = "macos")]
 mod synthetic_mouse_events;
 mod util;
@@ -1497,6 +1498,7 @@ pub fn platform_webview_version() -> Result<String> {
 
 impl Drop for InnerWebView {
   fn drop(&mut self) {
+    streaming::close_view(&self.id);
     WEBVIEW_STATE.write().unwrap().remove(&self.id);
     let last_webview = release_controller(&self.manager);
 
