@@ -15,6 +15,16 @@ You can use a windowing library like [`tao`] or [`winit`].
 
 ### Examples
 
+For a live custom-protocol response, run:
+
+```sh
+cargo run --example streaming_custom_protocol
+```
+
+The [streaming custom protocol example](examples/streaming_custom_protocol/README.md)
+sends timed SSE events through a bounded body without a local HTTP server.
+
+
 This example leverages the [`HasWindowHandle`] and supports Windows, macOS, iOS, Android and Linux (X11 Only).
 See the following example using [`winit`]:
 

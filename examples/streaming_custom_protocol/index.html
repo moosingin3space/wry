@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WRY streaming custom protocol</title>
+<style>
+body { font: 17px system-ui; margin: 32px; background: #f4f6f8; color: #18232d; }
+button { font: inherit; padding: 8px 16px; margin-right: 8px; }
+pre { padding: 20px; background: white; border: 1px solid #ccd5dd; min-height: 300px; white-space: pre-wrap; }
+</style>
+<h1>WRY: streaming custom protocol</h1>
+<p>Ten SSE events, one second apart. The first event must arrive while the response is still open.</p>
+<button id="start">Start stream</button><button id="abort">Abort</button>
+<p id="status">Ready</p><pre id="log"></pre>
+<script>
+const log = document.querySelector('#log');
+const status = document.querySelector('#status');
+let controller;
+function report(message) {
+  log.textContent += message + '\n';
+  fetch('/report?message=' + encodeURIComponent(message)).catch(() => {});
+}
+document.querySelector('#abort').onclick = () => controller?.abort();
+document.querySelector('#start').onclick = async () => {
+  if (controller) return;
+  controller = new AbortController();
+  log.textContent = '';
+  status.textContent = 'Streaming…';
+  const started = performance.now();
+  let events = 0, first;
+  try {
+    const response = await fetch('/events', { signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, {stream: true});
+      let boundary;
+      while ((boundary = pending.indexOf('\n\n')) >= 0) {
+        const event = pending.slice(0, boundary);
+        pending = pending.slice(boundary + 2);
+        const elapsed = performance.now() - started;
+        first ??= elapsed;
+        events++;
+        report(`${(elapsed / 1000).toFixed(3)}s: ${event.replaceAll('\n', ' | ')}`);
+      }
+    }
+    const elapsed = performance.now() - started;
+    const pass = events === 10 && first < 2000 && elapsed > 9000 && elapsed - first > 7000;
+    status.textContent = pass ? 'PASS: events arrived before EOF' : 'FAIL: unexpected timing or event count';
+    report(`${status.textContent}; events=${events}, first=${first?.toFixed(0)}ms, EOF=${elapsed.toFixed(0)}ms`);
+  } catch (error) {
+    status.textContent = error.name === 'AbortError' ? 'Aborted' : 'Error';
+    report(`${status.textContent}: ${error.message}`);
+  } finally { controller = undefined; }
+};
+document.querySelector('#start').click();
+</script>
