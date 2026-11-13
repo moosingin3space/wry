@@ -349,6 +349,7 @@ mod error;
 mod inject_initialization_scripts;
 mod permissions;
 mod proxy;
+pub mod streaming;
 #[cfg(any(target_os = "macos", target_os = "android", target_os = "ios"))]
 mod util;
 mod web_context;
