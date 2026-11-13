@@ -35,3 +35,7 @@
 -keep class {{package-unescaped}}.RustWebChromeClient,{{package-unescaped}}.RustWebViewClient {
   public <init>(...);
 }
+
+-keep class {{package-unescaped}}.RustInputStream {
+  public <init>(long);
+}

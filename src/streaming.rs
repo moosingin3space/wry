@@ -3,7 +3,7 @@
 //! `rtrb` owns the byte storage. A mutex coordinates queue operations, terminal
 //! state and waiter registration, so wakeups cannot be lost. This wrapper is
 //! deliberately not lock-free or realtime-safe. No async runtime is required.
-//! Desktop adapters recognize the response extension; Android does not yet.
+//! Native adapters recognize the response extension on each supported backend.
 
 use std::{
   future::poll_fn,
@@ -55,6 +55,10 @@ impl Shared {
 ///
 /// Insert into HTTP response extensions to replace the buffered response body.
 /// Clones share the same reader; they cannot serve independent responses.
+///
+/// Android uses a Chromium-specific transient EOF after Java short reads to
+/// flush native buffers without changing body bytes. This depends on WebView's
+/// intercepted-response reader behavior; see MOBILE.md for validation coverage.
 #[derive(Clone, Debug)]
 pub struct StreamingBody(Arc<Mutex<Option<BodyReader>>>);
 

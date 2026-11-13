@@ -9,8 +9,8 @@ use http::{
 use jni::errors::Result as JniResult;
 pub use jni::{
   self, JNIEnv,
-  objects::{GlobalRef, JClass, JMap, JObject, JString},
-  sys::{jboolean, jint, jobject, jstring},
+  objects::{GlobalRef, JByteArray, JClass, JMap, JObject, JString},
+  sys::{jboolean, jint, jlong, jobject, jstring},
 };
 pub use ndk;
 use ndk::looper::{FdEvent, ThreadLooper};
@@ -68,6 +68,15 @@ macro_rules! android_binding {
       jboolean
     );
     android_fn!($domain, $package, Rust, onEval, [JString, jint, JString]);
+    android_fn!(
+      $domain,
+      $package,
+      Rust,
+      readStream,
+      [jlong, JByteArray, jint, jint],
+      jint
+    );
+    android_fn!($domain, $package, Rust, closeStream, [jlong]);
     android_fn!($domain, $package, Rust, onPageLoading, [JString, JString]);
     android_fn!($domain, $package, Rust, onPageLoaded, [JString, JString]);
     android_fn!($domain, $package, Rust, ipc, [JString, JString, JString]);
@@ -184,7 +193,7 @@ fn handle_request(
       is_document_start_script_enabled != 0,
     )
   };
-  let Some(response) = response else {
+  let Some(mut response) = response else {
     return Ok(*JObject::null());
   };
   let status = response.status();
@@ -229,6 +238,16 @@ fn handle_request(
     (JString::default(), JString::default())
   };
 
+  let streaming_body = response
+    .extensions_mut()
+    .remove::<crate::streaming::StreamingBody>()
+    .and_then(|body| body.take_reader());
+  if streaming_body.is_some() {
+    response.headers_mut().remove(CONTENT_LENGTH);
+    response
+      .headers_mut()
+      .remove(http::header::TRANSFER_ENCODING);
+  }
   let headers = response.headers();
   let obj = env.new_object("java/util/HashMap", "()V", &[])?;
   let response_headers = {
@@ -246,11 +265,34 @@ fn handle_request(
     headers_map
   };
 
-  let bytes = response.body();
-
-  let byte_array_input_stream = env.find_class("java/io/ByteArrayInputStream")?;
-  let byte_array = env.byte_array_from_slice(bytes)?;
-  let stream = env.new_object(byte_array_input_stream, "([B)V", &[(&byte_array).into()])?;
+  // A JNI construction error must release the native reader as well.
+  struct PendingStream(Option<i64>);
+  impl Drop for PendingStream {
+    fn drop(&mut self) {
+      if let Some(id) = self.0 {
+        super::streaming::close(id);
+      }
+    }
+  }
+  let mut pending = PendingStream(None);
+  let stream = if let Some(reader) = streaming_body {
+    // Serialize registration with destroy_webview removing the request handler.
+    // This prevents an intercepted response from registering after teardown.
+    let handlers = REQUEST_HANDLER.lock().unwrap();
+    if !handlers.contains_key(webview_id) {
+      return Ok(*JObject::null());
+    }
+    let id = super::streaming::insert(webview_id, reader)
+      .map_err(|_| jni::errors::Error::NullPtr("stream handle space exhausted"))?;
+    drop(handlers);
+    pending.0 = Some(id);
+    // handleRequest is entered from Rust.kt, so FindClass uses the app's loader.
+    let class = format!("{}/RustInputStream", super::PACKAGE.get().unwrap());
+    env.new_object(class, "(J)V", &[id.into()])?
+  } else {
+    let bytes = env.byte_array_from_slice(response.body())?;
+    env.new_object("java/io/ByteArrayInputStream", "([B)V", &[(&bytes).into()])?
+  };
 
   let reason_phrase = env.new_string(reason_phrase)?;
 
@@ -261,9 +303,13 @@ fn handle_request(
         &[(&mime_type).into(), (&encoding).into(), status_code.into(), (&reason_phrase).into(), (&response_headers).into(), (&stream).into()],
       )?;
 
+  pending.0 = None;
   Ok(*web_resource_response)
 }
 
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn onFirstActivityCreateWry(env: JNIEnv, _: JClass) {
   unsafe {
@@ -288,6 +334,9 @@ pub unsafe fn onFirstActivityCreateWry(env: JNIEnv, _: JClass) {
   }
 }
 
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn onWebviewDestroy(mut env: JNIEnv, _: JClass, activity: JObject, webview_id: JString) {
   let activity_id = env
@@ -318,6 +367,9 @@ pub unsafe fn onWebviewDestroy(mut env: JNIEnv, _: JClass, activity: JObject, we
   );
 }
 
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn handleRequest(
   mut env: JNIEnv,
@@ -341,6 +393,9 @@ pub unsafe fn handleRequest(
   }
 }
 
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn shouldOverride(
   mut env: JNIEnv,
@@ -377,6 +432,9 @@ pub unsafe fn shouldOverride(
   .into()
 }
 
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn onEval(mut env: JNIEnv, _: JClass, _webview_id: JString, id: jint, result: JString) {
   match env.get_string(&result) {
@@ -397,6 +455,9 @@ pub unsafe fn onEval(mut env: JNIEnv, _: JClass, _webview_id: JString, id: jint,
   }
 }
 
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 pub unsafe fn ipc(mut env: JNIEnv, _: JClass, webview_id: JString, url: JString, body: JString) {
   match (
     env.get_string(&url),
@@ -427,6 +488,9 @@ pub unsafe fn ipc(mut env: JNIEnv, _: JClass, webview_id: JString, url: JString,
   }
 }
 
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn handleReceivedTitle(mut env: JNIEnv, _: JClass, webview_id: JString, title: JString) {
   match (env.get_string(&title), env.get_string(&webview_id)) {
@@ -444,6 +508,9 @@ pub unsafe fn handleReceivedTitle(mut env: JNIEnv, _: JClass, webview_id: JStrin
   }
 }
 
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn assetLoaderDomain(env: JNIEnv, _: JClass, webview_id: JString) -> jstring {
   fn asset_loader_domain_inner(mut env: JNIEnv, webview_id: JString) -> Option<jstring> {
@@ -453,9 +520,12 @@ pub unsafe fn assetLoaderDomain(env: JNIEnv, _: JClass, webview_id: JString) -> 
     let domain = asset_loader_domain.get(webview_id)?;
     Some(env.new_string(domain).unwrap().as_raw())
   }
-  asset_loader_domain_inner(env, webview_id).unwrap_or_else(|| (*JObject::null()).into())
+  asset_loader_domain_inner(env, webview_id).unwrap_or_else(|| *JObject::null())
 }
 
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn onPageLoading(mut env: JNIEnv, _: JClass, webview_id: JString, url: JString) {
   match (env.get_string(&url), env.get_string(&webview_id)) {
@@ -473,6 +543,9 @@ pub unsafe fn onPageLoading(mut env: JNIEnv, _: JClass, webview_id: JString, url
   }
 }
 
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn onPageLoaded(mut env: JNIEnv, _: JClass, webview_id: JString, url: JString) {
   match (env.get_string(&url), env.get_string(&webview_id)) {
@@ -495,6 +568,9 @@ const ANDROID_PERMISSION_REQUEST_ALLOW: jint = 1;
 const ANDROID_PERMISSION_REQUEST_DENY: jint = 2;
 
 /// Returns `ANDROID_PERMISSION_REQUEST_DEFAULT | ANDROID_PERMISSION_REQUEST_ALLOW | ANDROID_PERMISSION_REQUEST_DENY`
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn onPermissionRequestNative(
   mut env: JNIEnv,
@@ -534,6 +610,9 @@ pub unsafe fn onPermissionRequestNative(
 /// Returns true to deny geolocation.
 ///
 /// Returns false to let Kotlin continue with Android's normal runtime permission flow.
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
 #[allow(non_snake_case)]
 pub unsafe fn onGeolocationPermissionRequestNative(
   mut env: JNIEnv,
@@ -555,4 +634,66 @@ pub unsafe fn onGeolocationPermissionRequestNative(
     PermissionResponse::Deny
   )
   .into()
+}
+
+/// Java InputStream bulk read. Temporary native storage is bounded independently
+/// of the Java caller's requested length. -1 flushes a Chromium read, whereas
+/// -2 denotes real EOF; the Kotlin wrapper maps both to Java EOF but caches only
+/// the latter. Errors use pending Java exceptions, never the -2 sentinel.
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
+#[allow(non_snake_case)]
+pub unsafe fn readStream(
+  mut env: JNIEnv,
+  _: JClass,
+  handle: jlong,
+  bytes: JByteArray,
+  offset: jint,
+  length: jint,
+) -> jint {
+  let result = (|| -> Result<jint, String> {
+    let size = env.get_array_length(&bytes).map_err(|e| e.to_string())?;
+    if offset < 0 || length < 0 || offset > size - length {
+      let _ = env.throw_new(
+        "java/lang/IndexOutOfBoundsException",
+        "invalid stream read range",
+      );
+      return Err("invalid stream read range".into());
+    }
+    if length == 0 {
+      return Ok(0);
+    }
+    let mut buffer = vec![0; (length as usize).min(16 * 1024)];
+    let count = match super::streaming::read(handle, &mut buffer, length as usize)
+      .map_err(|e| e.to_string())?
+    {
+      super::streaming::ReadResult::Data(count) => count,
+      super::streaming::ReadResult::Flush => return Ok(-1),
+      super::streaming::ReadResult::Eof => return Ok(-2),
+    };
+    let output: Vec<i8> = buffer[..count].iter().map(|byte| *byte as i8).collect();
+    env
+      .set_byte_array_region(&bytes, offset, &output)
+      .map_err(|e| e.to_string())?;
+    Ok(count as jint)
+  })();
+  match result {
+    Ok(count) => count,
+    Err(error) => {
+      super::streaming::close(handle);
+      if !env.exception_check().unwrap_or(true) {
+        let _ = env.throw_new("java/io/IOException", error);
+      }
+      -1
+    }
+  }
+}
+
+/// # Safety
+/// Must be called on the thread owning `env`. All Java arguments must be valid
+/// JNI references from the same Java VM, with the types declared by the binding.
+#[allow(non_snake_case)]
+pub unsafe fn closeStream(_: JNIEnv, _: JClass, handle: jlong) {
+  super::streaming::close(handle);
 }

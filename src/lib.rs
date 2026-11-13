@@ -2638,3 +2638,7 @@ mod tests {
     }
   }
 }
+
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "android/streaming.rs"]
+mod android_streaming_tests;

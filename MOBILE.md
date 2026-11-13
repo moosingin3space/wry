@@ -330,3 +330,118 @@ Open `chrome://inspect/#devices` in Chrome to get the devtools window.
 ### iOS
 
 Open Safari > Develop > [Your Device Name] > [Your WebView].
+
+## Streaming custom protocol responses on Android
+
+Android recognizes `wry::streaming::StreamingBody` in custom-protocol response
+extensions. It returns a generated `RustInputStream` as the `WebResourceResponse`
+body, instead of constructing a byte array containing the whole response. Body
+bytes are unchanged: no SSE-specific padding or HTTP listener is required.
+
+The Kotlin wrapper reads through JNI into the shared bounded ring. Each JNI read
+uses at most 16 KiB of temporary native storage. Handles are monotonically
+allocated IDs rather than pointers. Close does not acquire the read monitor or
+native reader lock, so it can interrupt a read waiting for data. No Java arrays
+are pinned while waiting. A response-construction guard releases handles on JNI
+errors. Handles are released on final EOF, error, close, or webview destruction.
+
+### Chromium flush state machine
+
+Chromium's
+[InputStream::Read](https://chromium.googlesource.com/chromium/src/+/124.0.6367.219/components/embedder_support/android/util/input_stream.cc)
+accumulates Java short reads until its native buffer fills or Java returns EOF.
+Its [URL loader](https://chromium.googlesource.com/chromium/src/+/124.0.6367.219/components/embedder_support/android/util/android_stream_reader_url_loader.cc)
+delivers a positive accumulated count and schedules another read; only a zero
+accumulated count ends the response. Without a workaround, ten small SSE events
+sent one second apart all arrived together at EOF, around 10 seconds.
+
+The Rust adapter uses that distinction to flush arbitrary body bytes:
+
+- A full Java read returns its data without arming a marker. Chromium already
+  flushes the full native buffer.
+- A positive short read arms a one-shot flush with its expected remaining length.
+  If the next Java read requests that remainder, Rust returns a transient EOF
+  (`-1`), clearing the marker without consuming bytes or releasing the handle.
+  A different request clears the marker and reads normally instead.
+- Actual producer EOF releases the handle and returns a distinct JNI sentinel
+  (`-2`). Kotlin translates it to Java EOF and caches it. Transient EOF is not
+  cached. Java exceptions remain the error path.
+
+The state machine is serialized with the body reader; close and view teardown
+retain a separate cancellation handle. Zero-length reads do not advance the
+state machine. The wrapper keeps `available() == 0` so Chromium cannot mistake
+currently buffered bytes for the total response length. WebView still generates
+`Content-Length: 0`; it delivers the live body despite that header.
+
+This deliberately relies on Chromium's current read loop, rather than standard
+InputStream EOF semantics. `RustInputStream` is specific to WebView's interception
+reader and must not be used as a general-purpose InputStream. With unknown
+availability, the inspected Chromium loader requests at most 2 KiB, below its
+normal intermediate Java buffer size. Changes to that loop or buffer sizing need
+compatibility testing: a flush marker consumed at the start of a native read
+would end the response prematurely.
+
+### Build integration and limits
+
+Regenerate the Kotlin files using the Android build integration so
+`RustInputStream.kt`, declarations in `Rust.kt`, and shrinker rules are included.
+Rebuild the Rust `android_binding!` exports together with the generated files;
+the final/transient EOF JNI return conventions must agree. No new app-facing
+methods are required.
+
+Streaming responses discard supplied Content-Length and Transfer-Encoding. The
+existing partial-content wrapper still applies; range behavior needs additional
+runtime testing. If WebView does not close an abandoned response, its handle
+remains until the webview is destroyed. Cancellation of an idle native read after
+fetch abort still needs validation; direct close and view teardown wake readers.
+
+On older WebViews lacking document-start JavaScript support, WRY rewrites HTML to
+inject initialization scripts. That rewrite requires a complete body. A streaming
+HTML response requiring this fallback returns HTTP 501 and releases the producer;
+SSE and other non-HTML streams pass through unchanged. Streaming HTML also passes
+through when no initialization scripts need injection.
+
+### Validation
+
+An isolated Tao activity loads the official streaming example's handler and HTML,
+plus the checked-in binary test fixture. The APK links an `x86_64-linux-android`
+shared library with NDK 29.0.14206865 and compiles generated Kotlin classes with
+AGP 9.0.1. The same APK passes on these x86_64 emulators:
+
+| Android | WebView | First fetch/SSE event | EOF | Binary and EventSource suite |
+| --- | --- | --- | --- | --- |
+| 15 (API 35), Google APIs | 124.0.6367.219 | 56 ms | 10,004 ms | Pass |
+| 16 (API 36), Google Play | 133.0.6943.137 | 54 ms | 10,010 ms | Pass |
+
+Coverage on each image:
+
+- Unpadded fetch/SSE: first event at 54–56 ms, ten events one second apart, EOF at
+  about 10 seconds. Native EventSource also delivers unpadded events incrementally with
+  IDs and data exactly `1` through `10`.
+- Seven concurrent binary scenarios: empty EOF, single-byte writes, idle gaps,
+  exact 2/4/8/16/64 KiB boundaries, and larger writes. All 264,205 bytes match the
+  expected pattern, including all byte values, with no padding or truncation.
+  First bytes arrive after the intentional 250 ms producer delay while the
+  producer remains open.
+
+The emulator required `-gpu host` on this host; its bundled software renderer
+crashed during boot. Fetch abort rejects the JavaScript read at 1.5 seconds;
+on the timed SSE stream the producer observes a broken pipe at the next write
+after cancellation (event 4, about 3 seconds). This does not establish prompt
+native cancellation for an idle stream. Physical devices, additional WebView
+versions, range behavior, and long-lived-stream lifecycle behavior need further
+runtime validation. ARM64 Android passes strict Clippy but was not run here.
+
+Rust state-machine tests model Chromium's accumulation loop and Kotlin's final
+EOF cache, alongside existing transport/GIO tests: `cargo test --lib` on Linux.
+The Kotlin wrapper tests cover transient versus final EOF, unsigned single-byte
+reads, offsets, bounds, idempotent close, and concurrent close of a blocked read:
+
+```sh
+tests/android-stream/run.sh
+```
+
+`JAVA` and `KOTLINC` can select tool paths; `JAVA_HOME` configures kotlinc's JVM.
+See [the Android test README](tests/android-stream/README.md) for the binary
+fixture and automated WebView checks. The `streaming_custom_protocol` example
+itself remains a desktop executable, not an Android application project.

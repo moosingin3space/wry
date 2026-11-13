@@ -579,11 +579,11 @@ fn go_back<'a>(env: &mut JNIEnv<'a>, webview: &JObject<'a>) -> JniResult<()> {
 }
 
 fn can_go_forward<'a>(env: &mut JNIEnv<'a>, webview: &JObject<'a>) -> JniResult<bool> {
-  Ok(env.call_method(webview, "canGoForward", "()Z", &[])?.z()?)
+  env.call_method(webview, "canGoForward", "()Z", &[])?.z()
 }
 
 fn can_go_back<'a>(env: &mut JNIEnv<'a>, webview: &JObject<'a>) -> JniResult<bool> {
-  Ok(env.call_method(webview, "canGoBack", "()Z", &[])?.z()?)
+  env.call_method(webview, "canGoBack", "()Z", &[])?.z()
 }
 
 fn set_background_color<'a>(

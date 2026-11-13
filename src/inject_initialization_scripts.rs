@@ -39,6 +39,22 @@ pub fn inject_scripts_into_html(
     return response;
   }
 
+  if response
+    .extensions()
+    .get::<crate::streaming::StreamingBody>()
+    .is_some()
+  {
+    // This fallback runs only without Android document-start script support.
+    // Parsing an empty placeholder would discard the streaming HTML body.
+    return HttpResponse::builder()
+      .status(501)
+      .header(CONTENT_TYPE, "text/plain")
+      .body(Cow::Borrowed(
+        b"Streaming HTML requires Android document-start script support".as_slice(),
+      ))
+      .unwrap();
+  }
+
   let document = Document::from(String::from_utf8_lossy(response.body()).as_ref());
   let csp = response.headers_mut().get_mut(CONTENT_SECURITY_POLICY);
 
@@ -86,6 +102,53 @@ fn hash_script(script: &str) -> String {
 mod tests {
   use super::*;
   use http::StatusCode;
+
+  #[test]
+  fn streaming_html_rejects_legacy_injection_and_releases_producer() {
+    use std::io::Write;
+    let (body, mut writer) = crate::streaming::StreamingBody::channel(4).unwrap();
+    let mut response = create_response("", "text/html");
+    response.extensions_mut().insert(body);
+    let scripts = [InitializationScript {
+      script: "window.test = true".into(),
+      for_main_frame_only: true,
+    }];
+    let result = inject_scripts_into_html(response, &scripts);
+    assert_eq!(result.status(), StatusCode::NOT_IMPLEMENTED);
+    assert!(
+      result
+        .extensions()
+        .get::<crate::streaming::StreamingBody>()
+        .is_none()
+    );
+    assert_eq!(
+      writer.write_all(b"x").unwrap_err().kind(),
+      std::io::ErrorKind::BrokenPipe
+    );
+  }
+
+  #[test]
+  fn sse_stream_survives_legacy_html_injection() {
+    use std::io::{Read, Write};
+    let (body, mut writer) = crate::streaming::StreamingBody::channel(4).unwrap();
+    let mut response = create_response("", "text/event-stream");
+    response.extensions_mut().insert(body);
+    let scripts = [InitializationScript {
+      script: "window.test = true".into(),
+      for_main_frame_only: true,
+    }];
+    let mut result = inject_scripts_into_html(response, &scripts);
+    let mut reader = result
+      .extensions_mut()
+      .remove::<crate::streaming::StreamingBody>()
+      .unwrap()
+      .take_reader()
+      .unwrap();
+    writer.write_all(b"data").unwrap();
+    let mut bytes = [0; 4];
+    assert_eq!(reader.read(&mut bytes).unwrap(), 4);
+    assert_eq!(&bytes, b"data");
+  }
 
   #[test]
   fn test_no_scripts_returns_original_response() {

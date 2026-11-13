@@ -26,6 +26,7 @@ use std::{
 
 pub(crate) mod binding;
 mod main_pipe;
+mod streaming;
 use main_pipe::{
   ActivityId, CreateWebViewAttributes, MainPipe, WebViewMessage, activity_id_for_window_manager,
   first_activity_id, register_activity_proxy,
@@ -91,6 +92,7 @@ pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
   WEBVIEW_ATTRIBUTES.lock().unwrap().remove(&activity_id);
   IPC.lock().unwrap().remove(webview_id);
   REQUEST_HANDLER.lock().unwrap().remove(webview_id);
+  streaming::close_view(webview_id);
   TITLE_CHANGE_HANDLER.lock().unwrap().remove(webview_id);
   URL_LOADING_OVERRIDE.lock().unwrap().remove(webview_id);
   ON_LOAD_HANDLER.lock().unwrap().remove(webview_id);
@@ -106,6 +108,10 @@ pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
 /// When used with tao, this is usually passed in like
 /// `tao::android_binding!($domain, $app_name, $activity, android_setup, $main)`
 /// to fill in `on_activity_create` which is run at the end of `onCreate` of an activiy
+///
+/// # Safety
+/// `env` must belong to the calling thread, which must own the Android looper.
+/// `activity` must refer to the WryActivity instance in the same Java VM.
 pub unsafe fn android_setup(
   package: &str,
   mut env: JNIEnv,
