@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 mod drag_drop;
+mod streaming;
 mod util;
 
 use std::{
@@ -75,6 +76,7 @@ pub(crate) struct InnerWebView {
 
 impl Drop for InnerWebView {
   fn drop(&mut self) {
+    streaming::cancel_view(&self.id);
     let _ = unsafe { self.controller.Close() };
     if self.is_child {
       let _ = unsafe { DestroyWindow(self.hwnd) };
@@ -1018,6 +1020,14 @@ impl InnerWebView {
     token: &mut EventRegistrationToken,
   ) -> Result<()> {
     unsafe {
+      let cancellation_view_id = webview_id.clone();
+      webview.add_NavigationStarting(
+        &NavigationStartingEventHandler::create(Box::new(move |_, _| {
+          streaming::cancel_view(&cancellation_view_id);
+          Ok(())
+        })),
+        token,
+      )?;
       for name in attributes.custom_protocols.keys() {
         // WebView2 supports non-standard protocols only on Windows 10+, so we have to use this workaround
         // See https://github.com/MicrosoftEdge/WebView2Feedback/issues/73
@@ -1087,9 +1097,11 @@ impl InnerWebView {
           let env = env.clone();
           let deferral = args.GetDeferral();
 
-          let async_responder = Box::new(move |sent_response| {
-            let handler = move || {
-              match Self::prepare_web_request_response(&env, &sent_response) {
+          let response_view_id = webview_id.clone();
+          let async_responder = Box::new(move |mut sent_response| {
+            let webview_id = response_view_id;
+            let mut handler = move || {
+              match Self::prepare_web_request_response(&env, &mut sent_response, &webview_id) {
                 Ok(response) => {
                   let _ = args.SetResponse(&response);
                 }
@@ -1204,9 +1216,22 @@ impl InnerWebView {
   #[inline]
   unsafe fn prepare_web_request_response(
     env: &ICoreWebView2Environment,
-    sent_response: &HttpResponse<Cow<'static, [u8]>>,
+    sent_response: &mut HttpResponse<Cow<'static, [u8]>>,
+    webview_id: &str,
   ) -> windows::core::Result<ICoreWebView2WebResourceResponse> {
     unsafe {
+      let streaming_body = sent_response
+        .extensions_mut()
+        .remove::<crate::streaming::StreamingBody>()
+        .and_then(|body| body.take_reader());
+      if streaming_body.is_some() {
+        sent_response
+          .headers_mut()
+          .remove(http::header::CONTENT_LENGTH);
+        sent_response
+          .headers_mut()
+          .remove(http::header::TRANSFER_ENCODING);
+      }
       let content = sent_response.body();
 
       let status = sent_response.status();
@@ -1223,7 +1248,9 @@ impl InnerWebView {
       let headers_map = HSTRING::from(headers_map);
 
       let mut stream = None;
-      if !content.is_empty() {
+      if let Some(reader) = streaming_body {
+        stream = Some(streaming::new(webview_id, reader));
+      } else if !content.is_empty() {
         stream = SHCreateMemStream(Some(content));
       }
 

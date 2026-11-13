@@ -3,7 +3,7 @@
 //! `rtrb` owns the byte storage. A mutex coordinates queue operations, terminal
 //! state and waiter registration, so wakeups cannot be lost. This wrapper is
 //! deliberately not lock-free or realtime-safe. No async runtime is required.
-//! Only the WebKitGTK adapter currently recognizes the response extension.
+//! Desktop adapters recognize the response extension; Android does not yet.
 
 use std::{
   future::poll_fn,
@@ -178,6 +178,11 @@ impl Drop for BodyWriter {
 pub(crate) struct Cancellation(Arc<Shared>);
 
 impl Cancellation {
+  #[cfg(target_os = "windows")]
+  pub(crate) fn is_finished(&self) -> bool {
+    let state = self.0.state.lock().unwrap();
+    state.cancelled || state.terminal.is_some()
+  }
   pub(crate) fn cancel(&self) {
     self.0.state.lock().unwrap().cancelled = true;
     self.0.notify();
