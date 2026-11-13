@@ -5,7 +5,7 @@
 //! Unix platform extensions for [`WebContext`](super::WebContext).
 
 use crate::{Error, RequestAsyncResponder};
-use gtk::glib::{self, MainContext, ObjectExt};
+use gtk::glib::{self, MainContext, ObjectExt, prelude::Cast};
 use http::{HeaderName, HeaderValue, Request, Response as HttpResponse, header::CONTENT_TYPE};
 use soup::{MessageHeaders, MessageHeadersType};
 use std::{
@@ -215,16 +215,28 @@ impl WebContextExt for super::WebContext {
 
         let request_ = MainThreadRequest(request.clone());
         let responder: Box<dyn FnOnce(HttpResponse<Cow<'static, [u8]>>)> =
-          Box::new(move |http_response| {
+          Box::new(move |mut http_response| {
+            let streaming_body = http_response
+              .extensions_mut()
+              .remove::<crate::streaming::StreamingBody>()
+              .and_then(|body| body.take_reader());
             MainContext::default().invoke(move || {
               let buffer = http_response.body();
-              let input = gtk::gio::MemoryInputStream::from_bytes(&gtk::glib::Bytes::from(buffer));
+              let mut input: gtk::gio::InputStream =
+                gtk::gio::MemoryInputStream::from_bytes(&gtk::glib::Bytes::from(buffer)).upcast();
+              let mut length = buffer.len() as i64;
+              if let Some(reader) = streaming_body {
+                input = super::streaming::RingInputStream::new(reader).upcast();
+                length = -1;
+                http_response.headers_mut().remove(http::header::CONTENT_LENGTH);
+                http_response.headers_mut().remove(http::header::TRANSFER_ENCODING);
+              }
               let content_type = http_response
                 .headers()
                 .get(CONTENT_TYPE)
                 .and_then(|h| h.to_str().ok());
 
-              let response = URISchemeResponse::new(&input, buffer.len() as i64);
+              let response = URISchemeResponse::new(&input, length);
               response.set_status(http_response.status().as_u16() as u32, None);
               if let Some(content_type) = content_type {
                 response.set_content_type(content_type);

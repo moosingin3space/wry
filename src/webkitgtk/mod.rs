@@ -65,6 +65,7 @@ use self::web_context::WebContextExt;
 const WEBVIEW_ID: &str = "webview_id";
 
 mod drag_drop;
+mod streaming;
 mod synthetic_mouse_events;
 mod web_context;
 
@@ -365,6 +366,10 @@ impl InnerWebView {
         if let Some(pending_scripts) = pending_scripts_.take() {
           let cancellable: Option<&Cancellable> = None;
           for script in pending_scripts {
+            #[allow(
+              deprecated,
+              reason = "WebKitGTK 2.38 is supported; the replacement requires 2.40"
+            )]
             webview.run_javascript(&script, cancellable, |_result| {
               #[cfg(feature = "tracing")]
               if let Err(error) = _result {
@@ -597,9 +602,7 @@ impl InnerWebView {
           let is_audio = media_request.is_for_audio_device();
           let is_video = media_request.is_for_video_device();
 
-          #[cfg(feature = "v2_42")]
-          let is_display = media_request.is_for_display_device();
-          #[cfg(not(feature = "v2_42"))]
+          // The pinned WebKitGTK bindings do not expose is_for_display_device.
           let is_display = !is_audio && !is_video;
 
           if is_display {
@@ -799,6 +802,10 @@ impl InnerWebView {
       #[cfg(feature = "tracing")]
       let span = SendEnteredSpan(tracing::debug_span!("wry::eval").entered());
 
+      #[allow(
+        deprecated,
+        reason = "WebKitGTK 2.38 is supported; the replacement requires 2.40"
+      )]
       self.webview.run_javascript(js, cancellable, |result| {
         #[cfg(feature = "tracing")]
         drop(span);

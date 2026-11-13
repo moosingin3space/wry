@@ -19,6 +19,10 @@ pub fn setup(webview: &WebView) {
       8 => {
         inhibit = true;
         bf_state_c.set(BACK);
+        #[allow(
+          deprecated,
+          reason = "WebKitGTK 2.38 is supported; the replacement requires 2.40"
+        )]
         webview.run_javascript(
           &create_js_mouse_event(webview, event, true, &bf_state_c),
           None::<&gtk::gio::Cancellable>,
@@ -29,6 +33,10 @@ pub fn setup(webview: &WebView) {
       9 => {
         inhibit = true;
         bf_state_c.set(FORWARD);
+        #[allow(
+          deprecated,
+          reason = "WebKitGTK 2.38 is supported; the replacement requires 2.40"
+        )]
         webview.run_javascript(
           &create_js_mouse_event(webview, event, true, &bf_state_c),
           None::<&gtk::gio::Cancellable>,
@@ -53,6 +61,10 @@ pub fn setup(webview: &WebView) {
       8 => {
         inhibit = true;
         bf_state_c.remove(BACK);
+        #[allow(
+          deprecated,
+          reason = "WebKitGTK 2.38 is supported; the replacement requires 2.40"
+        )]
         webview.run_javascript(
           &create_js_mouse_event(webview, event, false, &bf_state_c),
           None::<&gtk::gio::Cancellable>,
@@ -63,6 +75,10 @@ pub fn setup(webview: &WebView) {
       9 => {
         inhibit = true;
         bf_state_c.remove(FORWARD);
+        #[allow(
+          deprecated,
+          reason = "WebKitGTK 2.38 is supported; the replacement requires 2.40"
+        )]
         webview.run_javascript(
           &create_js_mouse_event(webview, event, false, &bf_state_c),
           None::<&gtk::gio::Cancellable>,
